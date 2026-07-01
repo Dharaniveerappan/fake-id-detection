@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>Zero Trust Security - Admin Dashboard</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.3/chart.umd.min.js"></script>
+<style>
+  :root {
+    --bg: #0d1321;
+    --card: #16213a;
+    --accent: #02c39a;
+    --danger: #e5484d;
+    --warn: #f5a623;
+    --text: #e8ecf5;
+    --muted: #8a93a8;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: -apple-system, Segoe UI, Roboto, Arial, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    padding: 24px;
+  }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .sub { color: var(--muted); margin-bottom: 24px; font-size: 14px; }
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+    gap: 16px;
+    margin-bottom: 24px;
+  }
+  .card {
+    background: var(--card);
+    border-radius: 12px;
+    padding: 18px;
+  }
+  .stat-label { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .05em; }
+  .stat-value { font-size: 32px; font-weight: 700; margin-top: 6px; }
+  .full { color: var(--accent); }
+  .mfa { color: var(--warn); }
+  .blocked { color: var(--danger); }
+  .panel {
+    background: var(--card);
+    border-radius: 12px;
+    padding: 18px;
+    margin-bottom: 20px;
+  }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid #22304d; }
+  th { color: var(--muted); font-weight: 600; }
+  .badge { padding: 3px 10px; border-radius: 999px; font-size: 11px; font-weight: 600; }
+  .badge.FULL_ACCESS { background: rgba(2,195,154,.15); color: var(--accent); }
+  .badge.MFA_REQUIRED { background: rgba(245,166,35,.15); color: var(--warn); }
+  .badge.BLOCKED { background: rgba(229,72,77,.15); color: var(--danger); }
+  #status { font-size: 12px; color: var(--muted); }
+  #status.live { color: var(--accent); }
+  canvas { max-height: 260px; }
+</style>
+</head>
+<body>
+  <h1>Zero Trust Security &mdash; Admin Dashboard</h1>
+  <div class="sub">Live user trust scores &amp; adaptive access control &nbsp;•&nbsp; <span id="status">connecting...</span></div>
+
+  <div class="grid">
+    <div class="card"><div class="stat-label">Total Attempts</div><div class="stat-value" id="totalAttempts">0</div></div>
+    <div class="card"><div class="stat-label">Full Access</div><div class="stat-value full" id="fullAccess">0</div></div>
+    <div class="card"><div class="stat-label">MFA Required</div><div class="stat-value mfa" id="mfaRequired">0</div></div>
+    <div class="card"><div class="stat-label">Blocked</div><div class="stat-value blocked" id="blocked">0</div></div>
+    <div class="card"><div class="stat-label">Avg Trust Score</div><div class="stat-value" id="avgTrust">0</div></div>
+  </div>
+
+  <div class="panel">
+    <canvas id="trustChart"></canvas>
+  </div>
+
+  <div class="panel">
+    <h3 style="margin-top:0">Recent Access Logs</h3>
+    <table>
+      <thead>
+        <tr><th>User</th><th>Device</th><th>Location</th><th>Trust Score</th><th>Decision</th><th>Time</th></tr>
+      </thead>
+      <tbody id="logsBody"></tbody>
+    </table>
+  </div>
+
+<script>
+// Point this to your FastAPI backend
+const API_BASE = "http://localhost:8000";
+const WS_URL = "ws://localhost:8000/ws/live";
+
+const trustChart = new Chart(document.getElementById('trustChart'), {
+  type: 'line',
+  data: {
+    labels: [],
+    datasets: [{
+      label: 'Trust Score',
+      data: [],
+      borderColor: '#02c39a',
+      backgroundColor: 'rgba(2,195,154,0.15)',
+      tension: 0.3,
+      fill: true,
+      pointRadius: 3,
+    }]
+  },
+  options: {
+    scales: {
+      y: { min: 0, max: 100, ticks: { color: '#8a93a8' }, grid: { color: '#22304d' } },
+      x: { ticks: { color: '#8a93a8' }, grid: { display: false } }
+    },
+    plugins: { legend: { labels: { color: '#e8ecf5' } } }
+  }
+});
+
+async function refreshSummary() {
+  try {
+    const res = await fetch(`${API_BASE}/dashboard/summary`);
+    const data = await res.json();
+    document.getElementById('totalAttempts').innerText = data.total_attempts;
+    document.getElementById('fullAccess').innerText = data.full_access;
+    document.getElementById('mfaRequired').innerText = data.mfa_required;
+    document.getElementById('blocked').innerText = data.blocked;
+    document.getElementById('avgTrust').innerText = data.average_trust_score;
+  } catch (e) { console.error(e); }
+}
+
+async function refreshLogs() {
+  try {
+    const res = await fetch(`${API_BASE}/access/logs?limit=20`);
+    const logs = await res.json();
+    const body = document.getElementById('logsBody');
+    body.innerHTML = logs.map(l => `
+      <tr>
+        <td>#${l.user_id}</td>
+        <td>${l.device}</td>
+        <td>${l.location}</td>
+        <td>${l.trust_score}</td>
+        <td><span class="badge ${l.decision}">${l.decision.replace('_',' ')}</span></td>
+        <td>${new Date(l.timestamp).toLocaleTimeString()}</td>
+      </tr>`).join('');
+  } catch (e) { console.error(e); }
+}
+
+function pushChartPoint(label, score) {
+  const labels = trustChart.data.labels;
+  const data = trustChart.data.datasets[0].data;
+  labels.push(label);
+  data.push(score);
+  if (labels.length > 20) { labels.shift(); data.shift(); }
+  trustChart.update();
+}
+
+function connectWS() {
+  const statusEl = document.getElementById('status');
+  const ws = new WebSocket(WS_URL);
+  ws.onopen = () => { statusEl.innerText = 'live'; statusEl.classList.add('live'); };
+  ws.onclose = () => { statusEl.innerText = 'disconnected — retrying...'; statusEl.classList.remove('live'); setTimeout(connectWS, 3000); };
+  ws.onerror = () => ws.close();
+  ws.onmessage = (event) => {
+    const msg = JSON.parse(event.data);
+    if (msg.type === 'access_event') {
+      pushChartPoint(new Date(msg.timestamp).toLocaleTimeString(), msg.trust_score);
+      refreshSummary();
+      refreshLogs();
+    }
+  };
+}
+
+refreshSummary();
+refreshLogs();
+connectWS();
+setInterval(refreshSummary, 10000);
+setInterval(refreshLogs, 10000);
+</script>
+</body>
+</html>
